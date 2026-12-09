@@ -1,4 +1,4 @@
-# Where is Philadelphia missing lead-poisoned children?
+# Predicting Child Blood Lead Levels in Philadelphia
 
 A predictive model of child blood lead levels by census tract, built for the MUSA 5080 final challenge (Fall 2026).
 

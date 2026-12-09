@@ -5,6 +5,7 @@ format:
     toc: true
     code-fold: true
     embed-resources: true
+    mainfont: "Century Gothic"
 execute:
   warning: false
   message: false
