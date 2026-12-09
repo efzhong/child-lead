@@ -4,6 +4,14 @@ A predictive model of child blood lead levels by census tract, built for the MUS
 
 **Team:** Abishek, Chloe, Ellis, Evelyn
 
+## Executive Summary
+Our team has built a model to help the city identify areas where elevated child blood lead levels are going unfound. Even though Philadelphia already has a Lead and Healthy Homes Program, we have identified some major blindspots in its approach. Where the city is focusing its testing, does not necessarily align with where those elevated blood levels are located. 1 out of every 7 children with elevated blood lead levels went untested. 
+
+By investing in our model, the city can identify tracts where children with elevated blood lead levels are more likely to go undetected. To respond to these needs, the Department of Public Health can reevaluate their outreach strategy and organization. Tracts are ranked based on the estimated number of cases missed: these rankings could help the Department reprioritize testing.
+
+Lead poisoning can have serious cognitive and behavioral impacts on youth. Our model could be part of the solution, working towards a healthier Philadelphia.
+
+
 ## What it does
 
 The city only finds elevated blood lead in children who get tested. This project predicts how many children in each tract have blood lead at or above 5 µg/dL, then compares that with how many children were actually screened. Tracts with a high predicted rate and low screening are where the model says cases are being missed, so they are the first places to send outreach.
