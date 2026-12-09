@@ -1,0 +1,419 @@
+---
+title: "Child Lead Levels"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(sf)
+library(tidyverse)
+library(tidycensus)
+library(spdep)
+library(tigris)
+options(tigris_use_cache = TRUE)
+
+# Run this ONCE in the console (not here), with your own key:
+# census_api_key("YOUR_KEY", install = TRUE)
+```
+
+## Outcome: child blood lead by census tract, 2013–2015
+
+```{r load-lead}
+lead_raw <- st_read(
+  "https://phl.carto.com/api/v2/sql?q=SELECT+*+FROM+child_blood_lead_levels_by_ct&format=geojson",
+  quiet = TRUE
+)
+
+glimpse(lead_raw)
+
+# confirm: smallest non-zero count should be 6, screening never missing
+lead_raw |> st_drop_geometry() |>
+  summarise(
+    n_redacted   = sum(data_redacted),
+    min_nonzero  = min(num_bll_5plus[num_bll_5plus > 0], na.rm = TRUE),
+    screen_na    = sum(is.na(num_screen))
+  )
+```
+
+```{r}
+lead_raw |> st_drop_geometry() |>
+  filter(is.na(num_screen)) |>
+  select(census_tract, data_redacted, num_bll_5plus)
+```
+
+```{r clean-lead}
+lead <- lead_raw |>
+  st_drop_geometry() |>
+  transmute(
+    GEOID      = census_tract,
+    n_screen   = num_screen,
+    redacted   = data_redacted,
+    n_elev_obs = num_bll_5plus,
+    # redacted = 1 to 5 cases; use the midpoint, test 1 and 5 later
+    n_elevated = if_else(redacted, 3L, num_bll_5plus),
+    n_elev_lo  = if_else(redacted, 1L, num_bll_5plus),
+    n_elev_hi  = if_else(redacted, 5L, num_bll_5plus)
+  ) |>
+  filter(!is.na(n_screen), n_screen > 0)
+
+nrow(lead)   # should be 372
+```
+
+## Predictors: ACS 2015 5-year
+
+```{r load-acs}
+acs <- get_acs(
+  geography = "tract", state = "PA", county = "Philadelphia",
+  year = 2015, survey = "acs5", output = "wide", geometry = TRUE,
+  variables = c(
+    units_total   = "B25034_001",
+    built_1970s   = "B25034_007",
+    built_1960s   = "B25034_008",
+    built_1950s   = "B25034_009",
+    built_1940s   = "B25034_010",
+    built_pre1940 = "B25034_011",
+    occ_total     = "B25003_001",
+    renter        = "B25003_003",
+    vac_total     = "B25002_001",
+    vacant        = "B25002_003",
+    pov_total     = "B17001_001",
+    pov_below     = "B17001_002",
+    kids_m_u5     = "B01001_003",
+    kids_f_u5     = "B01001_027",
+    pop_total     = "B03002_001",
+    nh_black      = "B03002_004",
+    hispanic      = "B03002_012"
+  )
+) |>
+  transmute(
+    GEOID,
+    pct_pre1940  = built_pre1940E / units_totalE,
+    pct_pre1980  = (built_pre1940E + built_1940sE + built_1950sE +
+                    built_1960sE + built_1970sE) / units_totalE,
+    pct_renter   = renterE / occ_totalE,
+    pct_vacant   = vacantE / vac_totalE,
+    pct_poverty  = pov_belowE / pov_totalE,
+    kids_u5      = kids_m_u5E + kids_f_u5E,
+    housing_units = units_totalE,
+    # for error analysis only, NOT model predictors
+    pct_black    = nh_blackE / pop_totalE,
+    pct_hispanic = hispanicE / pop_totalE
+  )
+```
+
+## Housing condition predictors (demolitions and L&I violations) 
+
+```{r carto-helpers}
+carto <- function(q, format = "csv") {
+  url <- paste0("https://phl.carto.com/api/v2/sql?format=", format,
+                "&q=", URLencode(q, reserved = TRUE))
+  if (format == "geojson") st_read(url, quiet = TRUE)
+  else read_csv(url, show_col_types = FALSE)
+}
+
+# download once, then read from data/ on every later render
+dir.create("data", showWarnings = FALSE)
+cached <- function(name, expr) {
+  path <- file.path("data", paste0(name, ".rds"))
+  if (!file.exists(path)) saveRDS(expr, path)
+  readRDS(path)
+}
+```
+
+```{r kids2010}
+# 2010 Census full count: more reliable than ACS for small tracts
+kids2010 <- cached("kids2010", get_decennial(
+  geography = "tract", state = "PA", county = "Philadelphia",
+  year = 2010, sumfile = "sf1", output = "wide",
+  variables = c(m_u5 = "P012003", f_u5 = "P012027")
+)) |>
+  transmute(GEOID, kids_u5_2010 = m_u5 + f_u5)
+```
+
+```{r coverage}
+demo_years <- cached("demo_years", carto("
+  SELECT EXTRACT(YEAR FROM start_date) AS yr, COUNT(*) AS n
+  FROM demolitions GROUP BY yr ORDER BY yr"))
+
+viol_years <- cached("viol_years", carto("
+  SELECT EXTRACT(YEAR FROM violationdate) AS yr, COUNT(*) AS n,
+         SUM(CASE WHEN censustract IS NOT NULL THEN 1 ELSE 0 END) AS has_tract
+  FROM violations GROUP BY yr ORDER BY yr"))
+
+demo_years
+viol_years
+```
+
+```{r demolitions}
+demo <- cached("demo_2007_2015", carto("
+  SELECT the_geom, start_date, typeofwork, city_demo
+  FROM demolitions
+  WHERE start_date >= '2007-01-01' AND start_date < '2016-01-01'",
+  format = "geojson")) |>
+  filter(!st_is_empty(geometry))
+
+demo_ct <- demo |>
+  st_transform(st_crs(acs)) |>
+  st_join(acs |> select(GEOID)) |>
+  st_drop_geometry() |>
+  group_by(GEOID) |>
+  summarise(n_demo      = n(),
+            n_demo_city = sum(city_demo == "YES", na.rm = TRUE))
+```
+
+```{r violations}
+viol_ct_raw <- cached("viol_ct_raw_2007_2015", carto("
+  SELECT censustract,
+         COUNT(*) AS n_viol,
+         SUM(CASE WHEN violationcodetitle ILIKE '%PAINT%' THEN 1 ELSE 0 END) AS n_paint,
+         SUM(CASE WHEN caseprioritydesc ILIKE '%UNSAFE%'
+                    OR caseprioritydesc ILIKE '%IMMINENT%' THEN 1 ELSE 0 END) AS n_unsafe
+  FROM violations
+  WHERE violationdate >= '2007-01-01' AND violationdate < '2016-01-01'
+  GROUP BY censustract"))
+
+viol_ct <- viol_ct_raw |>
+  mutate(
+    ct = str_trim(censustract),
+    ct6 = case_when(
+      str_detect(ct, "^\\d{6}$")          ~ ct,
+      str_detect(ct, "^\\d+\\.\\d{1,2}$") ~ sprintf("%06d", round(as.numeric(ct) * 100)),
+      str_detect(ct, "^\\d{1,4}$")        ~ sprintf("%04d00", as.integer(ct)),
+      TRUE ~ NA_character_
+    ),
+    GEOID = paste0("42101", ct6)
+  ) |>
+  group_by(GEOID) |>
+  summarise(across(c(n_viol, n_paint, n_unsafe), sum))
+
+# share of 2007–2015 violations that matched a 2010 tract
+viol_match <- sum(viol_ct$n_viol[viol_ct$GEOID %in% acs$GEOID]) / sum(viol_ct$n_viol)
+viol_match
+```
+
+```{r opa}
+opa_raw <- cached("opa_ct_raw", carto("
+  SELECT census_tract,
+         COUNT(*) AS n_res,
+         AVG(CASE WHEN exterior_condition::text IN ('5','6','7')
+                  THEN 1.0 ELSE 0 END) AS pct_ext_poor,
+         AVG(CASE WHEN year_built::text ~ '^[0-9]{4}$'
+                  THEN CASE WHEN year_built::text::int < 1940 THEN 1.0 ELSE 0 END
+                  ELSE 0 END) AS pct_pre1940_opa
+  FROM opa_properties_public
+  WHERE category_code::text = '1'
+  GROUP BY census_tract"))
+
+opa_ct <- opa_raw |>
+  mutate(
+    ct = str_trim(as.character(census_tract)),
+    ct6 = case_when(
+      str_detect(ct, "^\\d{6}$")          ~ ct,
+      str_detect(ct, "^\\d+\\.\\d{1,2}$") ~ sprintf("%06d", round(as.numeric(ct) * 100)),
+      str_detect(ct, "^\\d{1,4}$")        ~ sprintf("%04d00", as.integer(ct)),
+      TRUE ~ NA_character_
+    ),
+    GEOID = paste0("42101", ct6)
+  ) |>
+  filter(!is.na(ct6)) |>
+  group_by(GEOID) |>
+  summarise(pct_ext_poor    = weighted.mean(pct_ext_poor, n_res),
+            pct_pre1940_opa = weighted.mean(pct_pre1940_opa, n_res),
+            n_res           = sum(n_res))
+
+# share of residential parcels that matched a tract
+sum(opa_ct$n_res[opa_ct$GEOID %in% acs$GEOID]) / sum(opa_raw$n_res)
+```
+
+```{r assemble}
+# build the full tract table in one place, so rerunning never duplicates columns
+tracts <- acs |>
+  left_join(lead,     by = "GEOID") |>
+  left_join(kids2010, by = "GEOID") |>
+  left_join(demo_ct,  by = "GEOID") |>
+  left_join(viol_ct,  by = "GEOID") |>
+  left_join(opa_ct,   by = "GEOID") |>
+  mutate(
+    across(c(n_demo, n_demo_city, n_viol, n_paint, n_unsafe), ~ replace_na(.x, 0)),
+    hu = if_else(housing_units > 0, housing_units, NA_real_),   # no division by zero
+    demo_per_100   = 100 * n_demo      / hu,
+    cdemo_per_100  = 100 * n_demo_city / hu,
+    viol_per_unit  = n_viol            / hu,
+    paint_per_100  = 100 * n_paint     / hu,
+    unsafe_per_100 = 100 * n_unsafe    / hu
+  )
+
+names(tracts)
+```
+
+```{r map-outcome}
+ggplot(tracts) +
+  geom_sf(aes(fill = n_elevated / n_screen), color = NA) +
+  geom_sf(data = filter(tracts, redacted), fill = NA,
+          color = "white", linewidth = 0.3) +
+  scale_fill_viridis_c(name = "Share elevated\n(of screened)",
+                       labels = scales::percent, na.value = "grey80") +
+  labs(title = "Children with blood lead ≥ 5 µg/dL, 2013–2015",
+       subtitle = "White outline = redacted tract, imputed at 3 cases. Grey = dropped (no screening data)") +
+  theme_void()
+```
+
+```{r map-screening}
+ggplot(tracts) +
+  geom_sf(aes(fill = n_screen / kids_u5_2010), color = NA) +
+  scale_fill_viridis_c(name = "Screened per\nchild under 5",
+                       limits = c(0, 1.75), oob = scales::squish,
+                       na.value = "grey80") +
+  labs(title = "How much testing happened where",
+       subtitle = "Children screened 2013–2015 per child under 5 (2010 Census)") +
+  theme_void()
+
+```
+## Model
+
+```{r model-data}
+model_df <- tracts |>
+  st_drop_geometry() |>
+  filter(!is.na(n_screen)) |>
+  drop_na(pct_pre1940, pct_vacant, pct_poverty, unsafe_per_100,
+          pct_black, pct_hispanic)
+
+nrow(model_df)
+```
+
+```{r folds}
+
+# spatial CV 
+districts <- cached("planning_districts", st_read(
+  "https://services.arcgis.com/fLeGjb7u4uXqeF9q/arcgis/rest/services/Planning_Districts/FeatureServer/0/query?outFields=*&where=1%3D1&f=geojson",
+  quiet = TRUE
+)) |>
+  st_transform(st_crs(tracts))
+
+# assign each tract to the district its center falls in (or the nearest one)
+fold_lookup <- tracts |>
+  filter(GEOID %in% model_df$GEOID) |>
+  st_centroid() |>
+  st_join(districts |> select(district = dist_name),
+          join = st_nearest_feature) |>
+  st_drop_geometry() |>
+  select(GEOID, district)
+
+model_df <- model_df |>
+  select(-any_of(c("fold", "district"))) |>
+  left_join(fold_lookup, by = "GEOID") |>
+  mutate(fold = as.integer(factor(district)))
+
+count(model_df, district)
+```
+
+```{r models}
+# baseline: housing age only
+m0 <- glm(n_elevated ~ pct_pre1940 + offset(log(n_screen)),
+          family = poisson, data = model_df)
+
+# housing and neighborhood conditions
+m4 <- glm(n_elevated ~ pct_pre1940 + pct_vacant + pct_poverty + unsafe_per_100 +
+            offset(log(n_screen)),
+          family = poisson, data = model_df)
+
+# adds race/ethnicity to correct under-prediction in Black neighborhoods
+m6 <- glm(n_elevated ~ pct_pre1940 + pct_vacant + pct_poverty + unsafe_per_100 +
+            pct_black + pct_hispanic + offset(log(n_screen)),
+          family = poisson, data = model_df)
+
+summary(m6)
+m6$deviance / m6$df.residual    # overdispersion
+
+
+round(cor(model_df |> select(pct_pre1940, pct_vacant, pct_poverty,
+                              unsafe_per_100, pct_black, pct_hispanic)), 2)
+```
+
+```{r cv}
+# leave-one-district-out: fit on all other districts, predict the held-out one
+cv_preds <- function(f) {
+  out <- rep(NA_real_, nrow(model_df))
+  for (k in unique(model_df$fold)) {
+    idx <- model_df$fold == k
+    fit <- glm(f, family = poisson, data = model_df[!idx, ])
+    out[idx] <- predict(fit, model_df[idx, ], type = "response")
+  }
+  out
+}
+
+model_df$cv_pred0 <- cv_preds(formula(m0))
+model_df$cv_pred4 <- cv_preds(formula(m4))
+model_df$cv_pred6 <- cv_preds(formula(m6))
+
+
+
+cv_results <- tibble(
+  model = c("Baseline: housing age", "Housing + conditions", "Final (+ race/ethnicity)"),
+  MAE   = c(mean(abs(model_df$cv_pred0 - model_df$n_elevated)),
+            mean(abs(model_df$cv_pred4 - model_df$n_elevated)),
+            mean(abs(model_df$cv_pred6 - model_df$n_elevated)))
+)
+cv_results
+```
+
+## Who wins, who loses
+
+```{r fairness}
+model_df |>
+  mutate(group = case_when(
+    pct_black    > 0.5 ~ "Majority Black",
+    pct_hispanic > 0.5 ~ "Majority Latino",
+    TRUE               ~ "Other / mixed"
+  )) |>
+  group_by(group) |>
+  summarise(tracts   = n(),
+            mean_obs = mean(n_elevated),
+            err_m4   = mean(cv_pred4 - n_elevated),   # negative = under-predicts
+            err_m6   = mean(cv_pred6 - n_elevated))
+```
+
+```{r moran}
+model_sf <- tracts |>
+  select(GEOID) |>
+  inner_join(model_df |> select(GEOID, n_elevated, cv_pred6), by = "GEOID")
+
+nb <- poly2nb(model_sf)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+
+moran.test(model_sf$cv_pred6 - model_sf$n_elevated, lw, zero.policy = TRUE)
+```
+
+## The product: where the city is missing children
+
+```{r product}
+model_df <- model_df |>
+  mutate(
+    pred_rate   = predict(m6, model_df, type = "response") / n_screen,
+    untested    = pmax(kids_u5_2010 - n_screen, 0),
+    missed_kids = pred_rate * untested
+  )
+
+top20 <- model_df |> arrange(desc(missed_kids)) |> slice_head(n = 20)
+top20 |> select(GEOID, district, n_screen, kids_u5_2010, pred_rate, missed_kids)
+
+sum(model_df$missed_kids)   # citywide estimate
+sum(model_df$n_elevated)    # cases the city found
+
+tracts |>
+  left_join(model_df |> select(GEOID, missed_kids), by = "GEOID") |>
+  mutate(top20 = GEOID %in% top20$GEOID) |>
+  ggplot() +
+  geom_sf(aes(fill = missed_kids), color = NA) +
+  geom_sf(data = \(d) filter(d, top20), fill = NA, color = "red", linewidth = 0.5) +
+  scale_fill_viridis_c(name = "Estimated\nmissed cases", na.value = "grey80") +
+  labs(title = "Where the city is likely missing lead-poisoned children",
+       subtitle = "Red outline = top 20 tracts for screening outreach") +
+  theme_void()
+```
