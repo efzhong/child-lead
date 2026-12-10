@@ -432,8 +432,7 @@ tracts |>
 
 ```{r}
 #| label: map-pred-obs
-pal <- c("#ffffd9","#edf8b1","#c7e9b4","#7fcdbb","#41b6c4",
-         "#1d91c0","#225ea8","#253494","#081d58")
+pal <- c("#F2F4F8", "#CDD3E0", "#9AA7C3", "#6277A0", "#233858", "#121E30")
 
 map_df <- tracts |>
   select(GEOID) |>
@@ -452,25 +451,31 @@ map_df |>
   ggplot() +
   geom_sf(aes(fill = rate), color = NA) +
   facet_wrap(~ type) +
-    scale_fill_gradientn(colors = pal, limits = c(0, cap),
+  scale_fill_gradientn(colors = pal, limits = c(0, cap),
                        oob = scales::squish, labels = scales::percent,
                        name = "High lead levels\n(% of tested children)",
                        na.value = "grey80") +
   labs(title = "Observed vs. predicted high blood lead rate, by tract",
-       caption = "High lead level = blood lead of 5 µg/dL or more. Predictions are leave-one-district-out. Grey = redacted tract (1–5 cases) or no screening   data.") +
+       caption = "High lead level = blood lead of 5 µg/dL or more. Predictions are leave-one-district-out. Grey = redacted tract (1–5 cases) or no screening data.") +
   theme_void() +
   theme(plot.caption = element_text(size = 8, color = "grey40", hjust = 0))
+```
 
+```{r}
+#| label: map-error
 model_sf |>
   mutate(error = cv_pred6 - n_elevated) |>
   ggplot() +
   geom_sf(aes(fill = error), color = NA) +
-  scale_fill_gradient2(low = "#b2182b", mid = "white", high = "#2166ac",
+  scale_fill_gradient2(low = "#9E4F2D", mid = "#F2F4F8", high = "#233858",
+                       midpoint = 0,
                        name = "Predicted minus\nobserved cases") +
-  labs(title = "Where the model over- and under-predicts") +
-  theme_void()
-```
+  labs(title = "Where the model over- and under-predicts",
+       caption = "Rust = model under-predicts (fewer cases predicted than observed). Navy = model over-predicts.") +
+  theme_void() +
+  theme(plot.caption = element_text(size = 8, color = "grey40", hjust = 0))
 
+```
 ## Team Member Contributions
 Abishek- Building Presentation, Finding Data Sources
 Evelyn - Building code, finding data sources
