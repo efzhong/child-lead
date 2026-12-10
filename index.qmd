@@ -1,16 +1,24 @@
 ---
 title: "Child Lead Levels"
+date: Dec 11, 2026
+date-format: long
 format:
   html:
     toc: true
+    toc-depth: 2
+    toc-location: left
     code-fold: true
+    code-summary: "Show code"
+    fig-align: center
+    fig-width: 9
+    fig-height: 6
     embed-resources: true
     mainfont: "Century Gothic"
 execute:
   warning: false
   message: false
 ---
-## Executive Summary
+# Executive Summary
 Dear City Official,
 
 Our team has built a model to help the city identify areas where elevated child blood lead levels are going unfound. Even though Philadelphia already has a Lead and Healthy Homes Program, we have identified some major blindspots in its approach. Where the city is focusing its testing, does not necessarily align with where those elevated blood levels are located. 1 out of every 7 children with elevated blood lead levels went untested. 
@@ -23,6 +31,7 @@ Thank you,
 Your Nearest Neighbor
 
 ```{r setup}
+#| include: false
 library(sf)
 library(tidyverse)
 library(tidycensus)
@@ -34,9 +43,12 @@ options(tigris_use_cache = TRUE)
 # census_api_key("YOUR_KEY", install = TRUE)
 ```
 
-## Outcome: child blood lead by census tract, 2013–2015
+# Data
+
+## Outcome: Child Blood Lead Levels, 2013–2015
 
 ```{r load-lead}
+#| include: false
 lead_raw <- st_read(
   "https://phl.carto.com/api/v2/sql?q=SELECT+*+FROM+child_blood_lead_levels_by_ct&format=geojson",
   quiet = TRUE
@@ -54,12 +66,14 @@ lead_raw |> st_drop_geometry() |>
 ```
 
 ```{r}
+#| include: false
 lead_raw |> st_drop_geometry() |>
   filter(is.na(num_screen)) |>
   select(census_tract, data_redacted, num_bll_5plus)
 ```
 
 ```{r clean-lead}
+#| include: false
 lead <- lead_raw |>
   st_drop_geometry() |>
   transmute(
@@ -77,9 +91,10 @@ lead <- lead_raw |>
 nrow(lead)   # should be 372
 ```
 
-## Predictors: ACS 2015 5-year
+## Neighborhood Predictors (ACS 2015, 5-Year)
 
 ```{r load-acs}
+#| include: false
 acs <- get_acs(
   geography = "tract", state = "PA", county = "Philadelphia",
   year = 2015, survey = "acs5", output = "wide", geometry = TRUE,
@@ -119,9 +134,10 @@ acs <- get_acs(
   )
 ```
 
-## Housing condition predictors (demolitions and L&I violations) 
+## Housing Condition Data (Demolitions, L&I Violations, Property Records)
 
 ```{r carto-helpers}
+#| include: false
 carto <- function(q, format = "csv") {
   url <- paste0("https://phl.carto.com/api/v2/sql?format=", format,
                 "&q=", URLencode(q, reserved = TRUE))
@@ -139,6 +155,7 @@ cached <- function(name, expr) {
 ```
 
 ```{r kids2010}
+#| include: false
 # 2010 Census full count: more reliable than ACS for small tracts
 kids2010 <- cached("kids2010", get_decennial(
   geography = "tract", state = "PA", county = "Philadelphia",
@@ -149,6 +166,7 @@ kids2010 <- cached("kids2010", get_decennial(
 ```
 
 ```{r coverage}
+#| include: false
 demo_years <- cached("demo_years", carto("
   SELECT EXTRACT(YEAR FROM start_date) AS yr, COUNT(*) AS n
   FROM demolitions GROUP BY yr ORDER BY yr"))
@@ -163,6 +181,7 @@ viol_years
 ```
 
 ```{r demolitions}
+#| include: false
 demo <- cached("demo_2007_2015", carto("
   SELECT the_geom, start_date, typeofwork, city_demo
   FROM demolitions
@@ -180,6 +199,7 @@ demo_ct <- demo |>
 ```
 
 ```{r violations}
+#| include: false
 viol_ct_raw <- cached("viol_ct_raw_2007_2015", carto("
   SELECT censustract,
          COUNT(*) AS n_viol,
@@ -210,6 +230,7 @@ viol_match
 ```
 
 ```{r opa}
+#| include: false
 opa_raw <- cached("opa_ct_raw", carto("
   SELECT census_tract,
          COUNT(*) AS n_res,
@@ -244,6 +265,7 @@ sum(opa_ct$n_res[opa_ct$GEOID %in% acs$GEOID]) / sum(opa_raw$n_res)
 ```
 
 ```{r assemble}
+#| include: false
 # build the full tract table in one place, so rerunning never duplicates columns
 tracts <- acs |>
   left_join(lead,     by = "GEOID") |>
@@ -264,6 +286,10 @@ tracts <- acs |>
 names(tracts)
 ```
 
+# Exploratory Maps
+
+## High Blood Lead Levels Among Tested Children
+
 ```{r map-outcome}
 ggplot(tracts) +
   geom_sf(aes(fill = n_elevated / n_screen), color = NA) +
@@ -276,6 +302,8 @@ ggplot(tracts) +
   theme_void()
 ```
 
+## Where Testing Is Happening
+
 ```{r map-screening}
 ggplot(tracts) +
   geom_sf(aes(fill = n_screen / kids_u5_2010), color = NA) +
@@ -287,9 +315,12 @@ ggplot(tracts) +
   theme_void()
 
 ```
-## Model
+# Model
+
+## Model Data
 
 ```{r model-data}
+#| output: false
 model_df <- tracts |>
   st_drop_geometry() |>
   filter(!is.na(n_screen)) |>
@@ -299,7 +330,10 @@ model_df <- tracts |>
 nrow(model_df)
 ```
 
+## Spatial Cross-Validation
+
 ```{r folds}
+#| output: false
 
 # spatial CV 
 districts <- cached("planning_districts", st_read(
@@ -325,6 +359,8 @@ model_df <- model_df |>
 count(model_df, district)
 ```
 
+## Model Specification
+
 ```{r models}
 # baseline: housing age only
 m0 <- glm(n_elevated ~ pct_pre1940 + offset(log(n_screen)),
@@ -347,6 +383,8 @@ m6$deviance / m6$df.residual    # overdispersion
 round(cor(model_df |> select(pct_pre1940, pct_vacant, pct_poverty,
                               unsafe_per_100, pct_black, pct_hispanic)), 2)
 ```
+
+## Validation Results
 
 ```{r cv}
 # leave-one-district-out: fit on all other districts, predict the held-out one
@@ -375,7 +413,9 @@ cv_results <- tibble(
 cv_results
 ```
 
-## Who wins, who loses
+# Fairness and Error Analysis
+
+## Who Wins, Who Loses
 
 ```{r fairness}
 model_df |>
@@ -391,6 +431,8 @@ model_df |>
             err_m6   = mean(cv_pred6 - n_elevated))
 ```
 
+## Spatial Pattern of Errors
+
 ```{r moran}
 model_sf <- tracts |>
   select(GEOID) |>
@@ -402,7 +444,7 @@ lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
 moran.test(model_sf$cv_pred6 - model_sf$n_elevated, lw, zero.policy = TRUE)
 ```
 
-## The product: where the city is missing children
+# The Product: Where the City Is Missing Children
 
 ```{r product}
 model_df <- model_df |>
@@ -429,6 +471,8 @@ tracts |>
        subtitle = "Red outline = top 20 tracts for screening outreach") +
   theme_void()
 ```
+
+## Observed vs. Predicted Rates
 
 ```{r}
 #| label: map-pred-obs
@@ -461,6 +505,8 @@ map_df |>
   theme(plot.caption = element_text(size = 8, color = "grey40", hjust = 0))
 ```
 
+## Where the Model Over- and Under-Predicts
+
 ```{r}
 #| label: map-error
 model_sf |>
@@ -477,7 +523,9 @@ model_sf |>
 
 ```
 ```{r}
-#| label: just some extra maps for the ppt lol... map-city-start
+#| label: map-city-start
+#| include: false
+# extra map for the ppt, hidden from the report
 
 phase1 <- c("19121","19131","19132","19133","19138","19139",
             "19140","19141","19143","19144","19151")
@@ -510,7 +558,7 @@ ggplot(zips) +
         plot.caption = element_text(size = 8, color = "grey40", hjust = 0))
 
 ```
-## Team Member Contributions
+# Team Member Contributions
 Abishek- Building Presentation, Finding Data Sources
 Evelyn - Building code, finding data sources
 Chloe - Presentation details, updating final code output for ppt and final qmd
