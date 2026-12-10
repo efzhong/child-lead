@@ -200,7 +200,7 @@ demo_ct <- demo |>
 
 ```{r violations}
 #| include: false
-viol_ct_raw <- cached("viol_ct_raw_2007_2015", carto("
+viol_ct_raw <- cached("viol_ct_raw_2007_2012", carto("
   SELECT censustract,
          COUNT(*) AS n_viol,
          SUM(CASE WHEN violationcodetitle ILIKE '%PAINT%' THEN 1 ELSE 0 END) AS n_paint,
@@ -224,7 +224,7 @@ viol_ct <- viol_ct_raw |>
   group_by(GEOID) |>
   summarise(across(c(n_viol, n_paint, n_unsafe), sum))
 
-# share of 2007–2015 violations that matched a 2010 tract
+# share of 2007–2012 violations that matched a 2010 tract
 viol_match <- sum(viol_ct$n_viol[viol_ct$GEOID %in% acs$GEOID]) / sum(viol_ct$n_viol)
 viol_match
 ```

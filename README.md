@@ -22,6 +22,21 @@ The city only finds elevated blood lead in children who get tested. This project
 - **Validation:** leave-one-planning-district-out cross-validation, scored with MAE
 - **Product:** an estimate of missed cases per tract (predicted rate × children under 5 not screened) and a top-20 list of tracts for outreach
 
+## Results
+
+| Model | Cross-validated MAE (children per tract) |
+|---|---|
+| m0: housing age only (baseline) | 6.5 |
+| m4: + vacancy, poverty, unsafe-building violations | 5.6 |
+| m6 (final): + share Black, share Hispanic | 4.8 |
+
+- **Accuracy:** the final model is off by 4.8 children per tract on districts it never saw, 25% less error than the housing-age baseline.
+- **Strongest predictors** (change in the high-lead rate per one standard deviation): share Black +51%, homes built before 1940 +23%, share Hispanic +18%, poverty +8%, vacancy +6%. Unsafe-building violations add little once the others are included (+1%, confidence interval includes no effect).
+- **Ranking:** the model's top 20 tracts hold 16.6% of found cases, versus 14.5% for housing age alone and 5.4% for 20 random tracts.
+- **Errors still cluster in space:** Moran's I on the cross-validated residuals is about 0.40, so we use the model to rank tracts, not to predict exact counts.
+
+*Numbers are from our latest render. If you re-run the model, update this section from the `cv_results`, rate-ratio, top-20, and `moran.test` outputs.*
+
 ## Data sources
 
 | Data | Source | Used for |
@@ -29,10 +44,11 @@ The city only finds elevated blood lead in children who get tested. This project
 | Child blood lead levels by census tract, 2013–2015 | OpenDataPhilly, Carto table `child_blood_lead_levels_by_ct` | Outcome and number screened |
 | Housing age, renters, vacancy, poverty, race and ethnicity, children under 5 | ACS 5-year 2015 via `tidycensus` | Predictors and error analysis |
 | Children under 5 | 2010 Census SF1 via `tidycensus` | Denominator for the screening-gap estimate |
-| Demolitions, 2007–2015 | Carto table `demolitions` | Housing condition predictor |
-| L&I code violations, 2007–2015 | Carto table `violations` | Housing condition predictor (unsafe or imminently dangerous cases) |
+| Demolitions, 2007–2015 | Carto table `demolitions` | Computed per 100 housing units, not in the final models |
+| L&I code violations, 2007–2012 | Carto table `violations` | Housing condition predictor (unsafe or imminently dangerous cases); limited to years before the outcome window |
 | Residential property conditions | Carto table `opa_properties_public` | Checked as a candidate predictor, not in the final models |
 | Planning districts | City of Philadelphia ArcGIS feature service | Cross-validation folds |
+| ZIP code boundaries | City of Philadelphia ArcGIS feature service (`Zipcodes_Poly`) | Presentation map of the first 11 ZIP codes under the 2019 rental lead certification law |
 
 Every download is cached to `data/` as `.rds` on the first run, so later renders read from disk. Delete a file in `data/` to refresh it.
 
@@ -45,11 +61,14 @@ Every download is cached to `data/` as `.rds` on the first run, so later renders
    ```
 3. Render the Quarto file (`index.qmd`). The first render downloads the data and takes a few minutes. After that it uses the cache.
 
+The rendered report hides the data-loading and cleaning code and keeps the analysis code under "Show code". The ZIP code map for the presentation is hidden from the report but still runs, so its figure is available in RStudio.
+
 ## Data notes and cleaning decisions
 
-- **Small counts are hidden.** The city redacts tract counts of 1–5 elevated cases. We keep those tracts and set the count to 3 (the midpoint). The file also carries low (1) and high (5) versions for sensitivity checks, and redacted tracts are outlined in white on the outcome map.
-- **Tracts with no screening data** (no children screened) are dropped. The map shows them in grey.
-- **Tract IDs from L&I violations and property records** come in several formats, so they are converted to 11-digit tract IDs before joining. The code reports the share of records that matched a Philadelphia tract.
+- **Small counts are hidden.** The city redacts tract counts of 1–5 elevated cases. We keep those tracts and set the count to 3 (the midpoint). The file also carries low (1) and high (5) versions for sensitivity checks. Redacted tracts are outlined in white on the outcome map and shown in grey on the observed vs. predicted maps.
+- **Tracts with no screening data** (no children screened) are dropped. The maps show them in grey.
+- **Tract IDs from L&I violations and property records** come in several formats, so they are converted to 11-digit tract IDs before joining. The code reports the share of records that matched a Philadelphia tract (nearly all violations; about 69% of residential parcels, which is one reason property records are not in the final models).
+- **Violations are limited to 2007–2012,** so the housing-condition feature is dated before the 2013–2015 outcome window.
 - **Screening is uneven.** A map of children screened per child under 5 shows how much testing happened where, which matters because the outcome only counts children who were tested.
 - **Housing units of zero** are set to missing so per-unit rates don't divide by zero.
 
@@ -65,10 +84,12 @@ Race and ethnicity are in the final model to correct under-prediction in majorit
 
 ## Limitations
 
-- Lead data covers 2013–2015 and the ACS and Census inputs are matched to that window, so the model describes that period and is not current.
-- The outcome counts tested children, not all children. Tracts where little testing happened can look low-risk when they are not.
+- Lead data covers 2013–2015, so the model describes that period and is not current. The ACS 5-year estimates (2011–2015) overlap the outcome window.
+- We validate across space, not across time, because the outcome is limited to one window.
+- The outcome counts tested children, not all children, and who gets tested is not random. Tracts where little testing happened can look low-risk when they are not.
 - Redacted tracts use an imputed count of 3, so predictions near that value are less certain.
-- Moran's I on the residuals shows how much error is still clustered in space.
+- Errors are still clustered in space (Moran's I about 0.40), so the model is best used to rank tracts, not to predict exact counts.
+- The model predicts; it does not show that any predictor causes lead exposure.
 - Including race and ethnicity improves fairness of errors but is a policy choice that should be discussed before any deployment.
 
 ## Repository layout
