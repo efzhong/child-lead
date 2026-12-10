@@ -45,7 +45,7 @@ options(tigris_use_cache = TRUE)
 
 # Data
 
-## Outcome: Child Blood Lead Levels, 2013–2015
+### Outcome: Child Blood Lead Levels, 2013–2015
 
 ```{r load-lead}
 #| include: false
@@ -91,7 +91,7 @@ lead <- lead_raw |>
 nrow(lead)   # should be 372
 ```
 
-## Neighborhood Predictors (ACS 2015, 5-Year)
+### Neighborhood Predictors (ACS 2015, 5-Year)
 
 ```{r load-acs}
 #| include: false
@@ -134,7 +134,7 @@ acs <- get_acs(
   )
 ```
 
-## Housing Condition Data (Demolitions, L&I Violations, Property Records)
+### Housing Condition Data (Demolitions, L&I Violations, Property Records)
 
 ```{r carto-helpers}
 #| include: false
