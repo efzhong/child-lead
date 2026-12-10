@@ -476,8 +476,42 @@ model_sf |>
   theme(plot.caption = element_text(size = 8, color = "grey40", hjust = 0))
 
 ```
+```{r}
+#| label: just some extra maps for the ppt lol... map-city-start
+
+phase1 <- c("19121","19131","19132","19133","19138","19139",
+            "19140","19141","19143","19144","19151")
+
+zips <- cached("zips", st_read(
+  "https://services.arcgis.com/fLeGjb7u4uXqeF9q/ArcGIS/rest/services/Zipcodes_Poly/FeatureServer/0/query?outFields=*&where=1%3D1&f=geojson",
+  quiet = TRUE))
+
+# find whichever column holds the 191xx ZIP codes
+zip_col <- names(zips)[sapply(st_drop_geometry(zips),
+                              \(x) any(grepl("^191\\d\\d$", as.character(x))))][1]
+
+zips <- zips |>
+  mutate(zip = as.character(.data[[zip_col]])) |>
+  group_by(zip) |>
+  summarise(.groups = "drop") |>
+  mutate(start = zip %in% phase1)
+
+ggplot(zips) +
+  geom_sf(aes(fill = start), color = "white", linewidth = 0.3) +
+  geom_sf_text(data = filter(zips, start), aes(label = zip),
+               color = "white", size = 2.6, fontface = "bold") +
+  scale_fill_manual(values = c(`TRUE` = "#233858", `FALSE` = "#CDD3E0"),
+                    labels = c(`TRUE` = "First 11 ZIP codes (Oct 2020)",
+                               `FALSE` = "Later phases"),
+                    name = NULL) +
+  labs(caption = "2019 rental property lead certification law Source: City of Philadelphia.") +
+  theme_void() +
+  theme(legend.position = "bottom",
+        plot.caption = element_text(size = 8, color = "grey40", hjust = 0))
+
+```
 ## Team Member Contributions
 Abishek- Building Presentation, Finding Data Sources
 Evelyn - Building code, finding data sources
-Chloe - Presentation details, updating final code output
+Chloe - Presentation details, updating final code output for ppt and final qmd
 Ellis- Predictor Ideas, Executive Summary
